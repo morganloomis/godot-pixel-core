@@ -6,7 +6,7 @@ alwaysApply: false
 
 # Addon scope
 
-Only `addons/godot-pixel-core/` is shipped to consuming projects (e.g. git submodule). Changes here affect the public addon API.
+Only `addons/godot-pixel-core/` is shipped to consuming projects (e.g. git submodule). Changes here affect the public addon API, and pushing them to `main` publishes them to the `addon-dist` branch (see "Publishing" in the root `README.md`).
 
 ## Architecture
 
