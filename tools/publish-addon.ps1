@@ -1,11 +1,18 @@
-# Publishes addons/godot-pixel-core from main to the addon-dist branch, then
-# moves a consuming project's submodule to the new addon-dist commit.
+# Publishes addons/godot-pixel-core from main to the addon-dist branch.
+#
+# .github/workflows/publish-addon.yml does this on every push to main that
+# changes the addon, so this script is only a manual fallback.
+#
+# With -Consumer it also moves that project's submodule to the new addon-dist
+# commit and commits it there. Leave it out for a project that updates its own
+# submodule automatically, or the two updates can diverge.
 #
 # Usage (from anywhere):
 #   powershell -File tools/publish-addon.ps1
+#   powershell -File tools/publish-addon.ps1 -Consumer "D:\other\project"
 #   powershell -File tools/publish-addon.ps1 -Consumer "D:\other\project" -NoConsumerCommit
 param(
-    [string]$Consumer = "G:\My Drive\project\gamedev\untombed\godot\untombed",
+    [string]$Consumer = "",
     [string]$SubmodulePath = "addons/godot-pixel-core",
     [switch]$NoConsumerCommit
 )
