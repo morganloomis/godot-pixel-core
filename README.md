@@ -27,6 +27,8 @@ graph TD
 		CB2D --> CharacterEntity
 		CharacterEntity --> PlayerEntity
 		TML --> LitTileMapLayer
+		N2D --> TouchStick
+		N["Node (Godot)"] --> ScreenFiller
 	end
 
 	subgraph helpers["RefCounted helper classes (constructed in code)"]
@@ -42,7 +44,7 @@ graph TD
 
 In prose (for viewers that don't render Mermaid):
 
-- **Scene-node classes**: `AnimatedEntity` extends Godot's `Node2D`; `CharacterEntity` extends `CharacterBody2D`; `PlayerEntity` extends `CharacterEntity`; `LitTileMapLayer` extends `TileMapLayer`.
+- **Scene-node classes**: `AnimatedEntity` extends Godot's `Node2D`; `CharacterEntity` extends `CharacterBody2D`; `PlayerEntity` extends `CharacterEntity`; `LitTileMapLayer` extends `TileMapLayer`; `TouchStick` extends `Node2D`; `ScreenFiller` extends `Node`.
 - **`RefCounted` helpers**: `SpriteSheetLookupBase` extends `RefCounted`, and `AnimatedSpriteSheetLookup`, `StaticSpriteSheetLookup`, and `TileSpriteSheetLookup` all extend `SpriteSheetLookupBase`. `IsoLitMaterialFactory` and `IsoLightingConfig` extend `RefCounted` directly.
 
 **Composition, not inheritance.** `CharacterEntity` (and therefore `PlayerEntity`) **contains** a child `AnimatedEntity` in its scene — that's composition, and is intentionally **not** drawn as an arrow in the chart above. See the [Architecture: body vs presentation](#architecture-body-vs-presentation) section for why body and presenter are kept separate.
@@ -57,6 +59,8 @@ In prose (for viewers that don't render Mermaid):
 - **Engine 2D lighting** — No autoload: add light nodes to your scene (and optional **`CanvasModulate`** for overall ambient tone). See **`test/test_scene.tscn`** for a minimal setup
 - **Character entity** — Moving, collidable entities with gameplay attributes; delegates display to animated entity; re-exports **`entity_name`** on the body so you set the sprite set id next to health and speed
 - **Player entity** — Player-controlled character that reads input and drives movement, action, and direction
+- **Touch controls** — **`TouchStick`** (`input/touch_stick.gd`): a thumb stick that appears where a thumb lands, snaps to eight directions and presses the `ui_*` actions that `PlayerEntity` reads. Put it under a `CanvasLayer`; its size, dead zone and colours are exports
+- **Full phone screen** — **`ScreenFiller`** (`display/screen_filler.gd`): fills a phone's screen by showing more of the level, at a whole number of screen pixels per game pixel, in place of black bars. Add it anywhere in the scene; needs stretch mode `viewport`. Both nodes remove themselves on a PC, unless the game is started with `-- --touch`, where the mouse acts as a thumb
 - **Character scenes** — `player_entity.tscn` is the canonical player; enable **`use_2d_normal_lighting`** on the child presenter when you want normal-mapped 2D lighting. Optional preset: `entity/characters/player.tscn` instances the same player scene with tuned collision and sprite offsets. For a static collider + presenter demo, see **`test/static_lit_prop.tscn`**
 - **Lit tile maps** — **`LitTileMapLayer`** extends **`TileMapLayer`** with **`use_2d_normal_lighting`**: the same **`iso_lit.gdshader`** as sprites, reading pass atlases beside **`diffuse.png`**, with world-up fallbacks when a pass is missing. See **`main.tscn`** in this repo and **`test/art/tile/`** for a sample set
 
