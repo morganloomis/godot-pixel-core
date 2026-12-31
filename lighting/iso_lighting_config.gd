@@ -108,6 +108,7 @@ static var _caster_nodes: Array = []
 static var _manual_casters: Array = []
 static var _caster_snapshot: Array = []
 static var _lit_materials: Array = []
+static var _ground_receivers: Array = []
 
 
 static func _project_global_value(gname: String, fallback: Variant) -> Variant:
@@ -202,7 +203,21 @@ static func unregister_shadow_caster(node: Node) -> void:
 	publish_shadow_casters()
 
 
-## Probe/test override. Each entry is [code]{tex, origin, cell, region, sheet}[/code].
+## Tile layers that work out ground shadows themselves (see [member LitTileMapLayer.receive_shadows]).
+static func set_ground_receiver(layer: Node, on: bool) -> void:
+	if not on:
+		_ground_receivers.erase(layer)
+	elif not _ground_receivers.has(layer):
+		_ground_receivers.append(layer)
+
+
+## [code]true[/code] while a tile layer takes ground shadows itself, so overlays would darken it twice.
+static func ground_receives_shadows() -> bool:
+	return not _ground_receivers.is_empty()
+
+
+## Probe/test override. Each entry is [code]{tex, origin, cell, region, sheet}[/code], with an optional
+## [code]bounds[/code] (see [method IsoGroundShadow.caster_snapshot]).
 static func set_manual_shadow_casters(casters: Array) -> void:
 	_manual_casters = casters.duplicate()
 	publish_shadow_casters()
@@ -280,7 +295,13 @@ static func apply_shadow_casters(material: ShaderMaterial) -> void:
 			var c: Dictionary = _caster_snapshot[i]
 			material.set_shader_parameter("shadow_caster_tex_%d" % i, c.get("tex", empty))
 			material.set_shader_parameter("shadow_caster_origin_%d" % i, c.get("origin", Vector2.ZERO))
-			material.set_shader_parameter("shadow_caster_cell_%d" % i, c.get("cell", Vector2.ONE))
+			var cell: Vector2 = c.get("cell", Vector2.ONE)
+			material.set_shader_parameter("shadow_caster_cell_%d" % i, cell)
+			# Without bounds the whole cell is searched: the same picture, only slower.
+			material.set_shader_parameter(
+				"shadow_caster_bounds_%d" % i,
+				c.get("bounds", Vector4(-cell.x, -cell.y, cell.x, cell.y) * 0.5)
+			)
 			material.set_shader_parameter("shadow_caster_region_%d" % i, c.get("region", Vector4(0, 0, 1, 1)))
 			material.set_shader_parameter("shadow_caster_sheet_%d" % i, c.get("sheet", Vector2.ONE))
 		else:
