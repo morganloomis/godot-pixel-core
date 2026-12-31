@@ -134,6 +134,14 @@ func _ready() -> void:
 	await _sweep_wall()
 	await _check_prop()
 	await _check_floor()
+	# The same wall and prop, seen by a camera that isn't at the default spot.
+	var camera := Camera2D.new()
+	camera.position = Vector2(320, 240) + Vector2(90, 40)
+	add_child(camera)
+	print("PROBE camera moved")
+	await _sweep_wall()
+	await _check_prop()
+	camera.queue_free()
 	await _check_self_skip()
 	print("PROBE_END")
 	get_tree().quit()
@@ -145,8 +153,9 @@ func _analytic_tip(wall_x: float, light_h: float) -> float:
 
 
 func _sample(shot: Image, pos: Vector2) -> float:
-	var x := clampi(int(pos.x), 0, shot.get_width() - 1)
-	var y := clampi(int(pos.y), 0, shot.get_height() - 1)
+	var on_screen := get_viewport().get_canvas_transform() * pos
+	var x := clampi(int(on_screen.x), 0, shot.get_width() - 1)
+	var y := clampi(int(on_screen.y), 0, shot.get_height() - 1)
 	return shot.get_pixel(x, y).r
 
 

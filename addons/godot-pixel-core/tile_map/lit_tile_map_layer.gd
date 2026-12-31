@@ -19,6 +19,18 @@ extends TileMapLayer
 		if is_node_ready():
 			_apply_lit_setup()
 
+## When [code]true[/code], these tiles work out the shadows of every [IsoGroundShadow] while they are lit:
+## a shadowed tile loses exactly the light that is blocked and keeps its ambient, whatever its colour or
+## draw order. Needs [member use_2d_normal_lighting]. While such a layer is in the scene, the shadows'
+## own overlays stay off, since they would darken the same floor twice.
+@export var receive_shadows: bool = false:
+	set(value):
+		if receive_shadows == value:
+			return
+		receive_shadows = value
+		if is_node_ready():
+			_apply_shadow_receive()
+
 ## Folder name under [member TileSpriteSheetLookup.tile_sheet_root]. If empty at runtime, the addon infers it from [member tile_set] (first [TileSetAtlasSource] texture [code]resource_path[/code]: parent directory name).
 @export var tile_set_id: String = "":
 	set(value):
@@ -60,6 +72,22 @@ static var _LIT_PASSES: Array = [
 
 func _ready() -> void:
 	_apply_lit_setup()
+
+
+func _enter_tree() -> void:
+	if is_node_ready():
+		_apply_shadow_receive()
+
+
+func _exit_tree() -> void:
+	IsoLightingConfig.set_ground_receiver(self, false)
+
+
+func _apply_shadow_receive() -> void:
+	var on := receive_shadows and use_2d_normal_lighting
+	IsoLightingConfig.set_ground_receiver(self, on and is_inside_tree())
+	if material is ShaderMaterial:
+		(material as ShaderMaterial).set_shader_parameter("shadow_receive_ground", on)
 
 
 ## [TileSetAtlasSource] textures are sometimes a [CanvasTexture] wrapper, which has no
@@ -120,6 +148,7 @@ func _apply_lit_setup() -> void:
 	if not use_2d_normal_lighting:
 		material = null
 		texture_filter = TEXTURE_FILTER_PARENT_NODE
+		_apply_shadow_receive()
 		return
 	texture_filter = TEXTURE_FILTER_NEAREST
 
@@ -132,3 +161,4 @@ func _apply_lit_setup() -> void:
 			sheets[sheet_pass] = tex
 
 	material = IsoLitMaterialFactory.create_material(sheets, IsoLightingConfig.ground_sheet_normal())
+	_apply_shadow_receive()

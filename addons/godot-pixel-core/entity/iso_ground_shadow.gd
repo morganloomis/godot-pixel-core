@@ -10,6 +10,10 @@ extends Sprite2D
 ## [code]blend_sub[/code], so it darkens the floor beneath it by exactly the light each 2D light would
 ## have delivered. Put it below the entity in draw order ([member CanvasItem.z_index]).
 ##
+## On a [LitTileMapLayer] with [member LitTileMapLayer.receive_shadows] on, the tiles draw the shadow
+## themselves. This node then only tells them about the caster: its overlay stays off and its
+## [member CanvasItem.z_index] doesn't matter.
+##
 ## Shadow length and direction are not authored: they come from each light's ground position and
 ## height, so a light lowered toward the horizon lengthens its shadow on its own.
 
@@ -38,6 +42,9 @@ var _field_sheet: Vector2 = Vector2.ONE
 var _field_cell: Vector2 = Vector2.ONE
 
 const SHADER_PATH := "res://addons/godot-pixel-core/lighting/iso_shadow.gdshader"
+
+## Sheet -> cell region -> bounds, shared by every caster that uses the sheet.
+static var _sheet_bounds: Dictionary = {}
 
 ## 1x1 white quad; the drawn size comes from [member Node2D.scale], so [code]UV[/code] spans the quad.
 static var _quad_texture: ImageTexture
@@ -69,7 +76,37 @@ func caster_snapshot() -> Dictionary:
 		"cell": _field_cell,
 		"region": _field_region,
 		"sheet": _field_sheet,
+		"bounds": bounds_of(_field_atlas, _field_region),
 	}
+
+
+## The part of a cell that holds anything, as (left, top, right, bottom) in px from its centre. Shadows
+## are only searched for there, which is most of what keeps them affordable. Every cell of a sheet is
+## measured once, when the sheet is first used.
+static func bounds_of(atlas: Texture2D, region: Vector4) -> Vector4:
+	if not _sheet_bounds.has(atlas):
+		_sheet_bounds[atlas] = _measure_sheet(atlas, Vector2i(int(region.z), int(region.w)))
+	return _sheet_bounds[atlas].get(
+		Vector2i(int(region.x), int(region.y)),
+		Vector4(-region.z, -region.w, region.z, region.w) * 0.5
+	)
+
+
+static func _measure_sheet(atlas: Texture2D, cell: Vector2i) -> Dictionary:
+	var out: Dictionary = {}
+	var img := atlas.get_image()
+	if img == null or cell.x <= 0 or cell.y <= 0:
+		return out
+	if img.is_compressed():
+		img.decompress()
+	for y in range(0, img.get_height() - cell.y + 1, cell.y):
+		for x in range(0, img.get_width() - cell.x + 1, cell.x):
+			var used := img.get_region(Rect2i(x, y, cell.x, cell.y)).get_used_rect()
+			var left_top := Vector2(used.position) - Vector2(cell) * 0.5
+			out[Vector2i(x, y)] = Vector4(
+				left_top.x, left_top.y, left_top.x + used.size.x, left_top.y + used.size.y
+			)
+	return out
 
 
 func _ready() -> void:
@@ -141,15 +178,16 @@ func _update_shadow() -> void:
 	_field_cell = region.size
 	_field_region = Vector4(region.position.x, region.position.y, region.size.x, region.size.y)
 	_field_sheet = Vector2(cell.atlas.get_width(), cell.atlas.get_height())
-	_material.set_shader_parameter(
-		"field_region", _field_region
-	)
 	# The field cell frames exactly the same ground area as the diffuse cell, so the quad must be
 	# concentric with the presenter's drawable, then scaled out about that centre.
 	var sprite: Sprite2D = _presenter.sprite
 	if sprite != null:
 		global_position = sprite.global_position + sprite.offset * sprite.global_scale
-	var quad := region.size * field_extent
-	scale = quad / Vector2(maxf(texture.get_width(), 1.0), maxf(texture.get_height(), 1.0))
-	_material.set_shader_parameter("quad_size_px", quad)
+	# Without a texture nothing is drawn, while the node stays visible and so keeps its caster slot.
+	texture = null if IsoLightingConfig.ground_receives_shadows() else _ensure_quad_texture()
+	if texture != null:
+		var quad := region.size * field_extent
+		scale = quad
+		_material.set_shader_parameter("field_region", _field_region)
+		_material.set_shader_parameter("quad_size_px", quad)
 	IsoLightingConfig.publish_shadow_casters()

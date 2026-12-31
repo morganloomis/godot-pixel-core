@@ -161,6 +161,15 @@ Cast from the **`shadow_map.png`** pass (**R** = bottom, **G** = top of the geom
 point, both at one step per pixel; **A** = coverage). Add an **`IsoGroundShadow`** under the body,
 point **`presenter`** at the `AnimatedEntity`, and give it a **`z_index`** below the entities.
 
+There are two ways to get the shadow onto the floor:
+
+| Floor | How |
+|---|---|
+| A `LitTileMapLayer` with `use_2d_normal_lighting` | Turn on **`receive_shadows`** on the layer. See [Shadows in the tiles](#shadows-in-the-tiles). |
+| Any other floor | Nothing to turn on: the node draws an overlay. Its **`z_index` must be above the floor's**, or the floor covers it. |
+
+#### The overlay
+
 The quad lies on the ground and is drawn with **`blend_sub`**, with occlusion computed inside
 **`light()`**. That means each light subtracts exactly the light it would have delivered, so culling,
 masks, colour and energy all come from the light node — and a warm torch's shadow leaves the cool
@@ -192,6 +201,24 @@ reached its full 329 px at `7`.
 **Cost:** 8 rays x 24 steps, so up to 192 texture fetches per shadowed pixel per light. That is the
 main reason to keep the quad only as large as the shadows actually need.
 
+The overlay doesn't know the floor's colour or the light's energy, so on a floor of light and dark tiles
+no `iso_shadow_strength` is right for both.
+
+#### Shadows in the tiles
+
+With **`receive_shadows`** each tile works out the shadow while it is lit, so a tile in full shadow looks
+exactly as it does with that light off, whatever its colour, energy or draw order, and the shadow has no
+square to be cut off at. While such a layer is in the scene no overlay is drawn; the `IsoGroundShadow`
+nodes stay as they are and still say who casts. Up to four of them are used at once.
+
+**Cost:** 8 rays of up to 16 steps, but only for pixels whose way to the light passes over a caster, and
+only along the part that does. `IsoGroundShadow` measures the occupied part of every cell of a
+`shadow_map.png` once, when the sheet is first used.
+
+`test/iso_tile_shadow_probe.tscn` checks it on light and dark tiles with the camera at rest, moved and
+zoomed: the shadow's length is within 2 px of the geometry's, and full shadow matches the light switched
+off. It quits with 1 when a check fails.
+
 ### Shadows on walls and vertical props
 
 The same occupancy field is enough. A wall or crate already has `height.png` and
@@ -201,13 +228,13 @@ caster fields from that point: `ray_height = mix(receiver_height, light_height, 
 is still `[bottom, top]`.
 
 `IsoGroundShadow` publishes up to four visible fields onto live lit materials. A presenter writes
-`shadow_self_origin` so it does not flatten itself. Height-0 fragments stay on the ground quad, so
-floors are not marched twice.
+`shadow_self_origin` so it does not flatten itself. Height-0 fragments stay on the ground quad, unless
+their layer has `receive_shadows`, so floors are not marched twice.
 
 Measured by `test/iso_wall_shadow_probe.tscn` against the same 40 px cylinder the floor probe uses:
 a raised receiver beyond the caster goes dark below the analytic tip (~23 px for a light 80 px up
 and 150 px away) and stays lit above it; a height-0 quad is not darkened by the receive path; a
-matching self origin skips the field.
+matching self origin skips the field. It repeats the wall and the prop under a moved camera.
 
 ### Project-wide knobs (global shader parameters)
 
