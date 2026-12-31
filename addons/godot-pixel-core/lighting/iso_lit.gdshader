@@ -74,13 +74,32 @@ uniform vec2 shadow_caster_sheet_0 = vec2(1.0);
 uniform vec2 shadow_caster_sheet_1 = vec2(1.0);
 uniform vec2 shadow_caster_sheet_2 = vec2(1.0);
 uniform vec2 shadow_caster_sheet_3 = vec2(1.0);
+// The part of each cell that holds anything, as (left, top, right, bottom) from the caster's origin.
+uniform vec4 shadow_caster_bounds_0 = vec4(0.0);
+uniform vec4 shadow_caster_bounds_1 = vec4(0.0);
+uniform vec4 shadow_caster_bounds_2 = vec4(0.0);
+uniform vec4 shadow_caster_bounds_3 = vec4(0.0);
+// Set by LitTileMapLayer.receive_shadows: ground (height 0) fragments take shadows here, per tile,
+// instead of from the IsoGroundShadow overlay.
+uniform bool shadow_receive_ground = false;
 // Ground origin of this drawable; a caster parked here is this receiver and must not flatten it.
 uniform vec2 shadow_self_origin = vec2(1.0e20, 1.0e20);
 
 const int SHADOW_RAYS = 8;
-const int SHADOW_STEPS = 24;
+const int SHADOW_MAX_STEPS = 16;
+const float SHADOW_STEP_PX = 3.0;
 const float GOLDEN_ANGLE = 2.39996323;
 const float SHADOW_SELF_EPS = 2.0;
+
+// Casters are published in world space, but LIGHT_VERTEX and LIGHT_POSITION (its height too) are in
+// screen space, which a camera shifts and zooms. These bring a fragment back to world space.
+varying vec2 world_pos;
+varying flat float screen_per_world;
+
+void vertex() {
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;
+	screen_per_world = max(length(CANVAS_MATRIX[0].xy), 0.0001);
+}
 
 // Sheet frame -> light space. Pure rotation about Z, so Z passes through.
 vec3 sheet_to_light_space(vec3 n) {
@@ -99,65 +118,81 @@ vec3 view_dir() {
 	return vec3(0.0, iso_cos_elevation, iso_sin_elevation);
 }
 
-// Same slab test the ground quad uses: does [bottom, top] contain the ray height at this ground point?
-float caster_ray_blocked(sampler2D tex, vec2 origin, vec2 cell, vec4 region, vec2 sheet,
+// The part [x, y] of the ray frag -> frag + to_light that lies over a box. Empty when x >= y.
+vec2 ray_over_box(vec2 box_min, vec2 box_max, vec2 frag, vec2 to_light, float s_max) {
+	vec2 dir = mix(to_light, vec2(0.0001), lessThan(abs(to_light), vec2(0.0001)));
+	vec2 a = (box_min - frag) / dir;
+	vec2 b = (box_max - frag) / dir;
+	vec2 near = min(a, b);
+	vec2 far = max(a, b);
+	return vec2(max(max(near.x, near.y), 0.0), min(min(far.x, far.y), s_max));
+}
+
+// Share of the light, seen as a disc, that one caster hides from this fragment. Same slab test as the
+// ground overlay: does [bottom, top] contain the ray's height at this ground point?
+float caster_occlusion(sampler2D tex, vec2 origin, vec4 bounds, vec2 cell, vec4 region, vec2 sheet,
 		vec2 frag_ground, vec2 to_light, float start_h, float light_h) {
 	if (distance(origin, shadow_self_origin) < SHADOW_SELF_EPS) {
 		return 0.0;
 	}
-	vec2 ab = to_light;
-	float denom = max(dot(ab, ab), 0.0001);
-	float t = clamp(dot(origin - frag_ground, ab) / denom, 0.0, 1.0);
-	vec2 closest = frag_ground + ab * t;
-	vec2 pad = cell * 0.5 + vec2(iso_shadow_softness + 2.0);
-	vec2 d = abs(closest - origin);
-	if (d.x > pad.x || d.y > pad.y) {
+	float s_max = min(1.0, iso_shadow_max_length / max(length(to_light), 0.001));
+	// Most of the floor is nowhere near the shadow: one test here saves all the rays below.
+	vec2 box_min = origin + bounds.xy;
+	vec2 box_max = origin + bounds.zw;
+	vec2 wide = ray_over_box(box_min - iso_shadow_softness, box_max + iso_shadow_softness,
+		frag_ground, to_light, s_max);
+	if (wide.x >= wide.y) {
 		return 0.0;
 	}
-	float dist = max(length(to_light), 0.001);
-	float s_max = min(1.0, iso_shadow_max_length / dist);
 	vec2 cell_safe = max(cell, vec2(0.0001));
 	vec2 sheet_safe = max(sheet, vec2(0.0001));
-	for (int i = 1; i <= SHADOW_STEPS; i++) {
-		float s = s_max * float(i) / float(SHADOW_STEPS);
-		float ray_h = mix(start_h, light_h, s);
-		vec2 cell_uv = (frag_ground + to_light * s - origin) / cell_safe + 0.5;
-		if (cell_uv.x < 0.0 || cell_uv.x > 1.0 || cell_uv.y < 0.0 || cell_uv.y > 1.0) {
+	float blocked = 0.0;
+	for (int r = 0; r < SHADOW_RAYS; r++) {
+		// Vogel disc, as in iso_shadow.gdshader.
+		float radius = sqrt((float(r) + 0.5) / float(SHADOW_RAYS)) * iso_shadow_softness;
+		float angle = float(r) * GOLDEN_ANGLE;
+		vec2 ray = to_light + vec2(cos(angle), sin(angle)) * radius;
+		// Walk only the stretch that is over the caster, so no step is spent on empty floor.
+		vec2 span = ray_over_box(box_min, box_max, frag_ground, ray, s_max);
+		if (span.x >= span.y) {
 			continue;
 		}
-		vec4 field = texture(tex, (region.xy + cell_uv * region.zw) / sheet_safe);
-		if (field.a < 0.5) {
-			continue;
-		}
-		float bottom = field.r * 255.0;
-		float top = field.g * 255.0;
-		if (ray_h >= bottom && ray_h <= top) {
-			return 1.0;
+		int steps = clamp(int(ceil((span.y - span.x) * length(ray) / SHADOW_STEP_PX)), 1, SHADOW_MAX_STEPS);
+		float ds = (span.y - span.x) / float(steps);
+		for (int i = 0; i < steps; i++) {
+			float s = span.x + ds * (float(i) + 0.5);
+			vec2 cell_uv = (frag_ground + ray * s - origin) / cell_safe + 0.5;
+			vec4 field = texture(tex, (region.xy + cell_uv * region.zw) / sheet_safe);
+			float ray_h = mix(start_h, light_h, s);
+			if (field.a >= 0.5 && ray_h >= field.r * 255.0 && ray_h <= field.g * 255.0) {
+				blocked += 1.0;
+				break;
+			}
 		}
 	}
-	return 0.0;
+	return blocked / float(SHADOW_RAYS);
 }
 
-float occupancy_along_ray(vec2 frag_ground, vec2 to_light, float start_h, float light_h) {
+float shadow_occlusion(vec2 frag_ground, vec2 to_light, float start_h, float light_h) {
 	float blocked = 0.0;
 	if (shadow_caster_count > 0.5) {
-		blocked = max(blocked, caster_ray_blocked(shadow_caster_tex_0, shadow_caster_origin_0,
-			shadow_caster_cell_0, shadow_caster_region_0, shadow_caster_sheet_0,
+		blocked = max(blocked, caster_occlusion(shadow_caster_tex_0, shadow_caster_origin_0,
+			shadow_caster_bounds_0, shadow_caster_cell_0, shadow_caster_region_0, shadow_caster_sheet_0,
 			frag_ground, to_light, start_h, light_h));
 	}
 	if (shadow_caster_count > 1.5) {
-		blocked = max(blocked, caster_ray_blocked(shadow_caster_tex_1, shadow_caster_origin_1,
-			shadow_caster_cell_1, shadow_caster_region_1, shadow_caster_sheet_1,
+		blocked = max(blocked, caster_occlusion(shadow_caster_tex_1, shadow_caster_origin_1,
+			shadow_caster_bounds_1, shadow_caster_cell_1, shadow_caster_region_1, shadow_caster_sheet_1,
 			frag_ground, to_light, start_h, light_h));
 	}
 	if (shadow_caster_count > 2.5) {
-		blocked = max(blocked, caster_ray_blocked(shadow_caster_tex_2, shadow_caster_origin_2,
-			shadow_caster_cell_2, shadow_caster_region_2, shadow_caster_sheet_2,
+		blocked = max(blocked, caster_occlusion(shadow_caster_tex_2, shadow_caster_origin_2,
+			shadow_caster_bounds_2, shadow_caster_cell_2, shadow_caster_region_2, shadow_caster_sheet_2,
 			frag_ground, to_light, start_h, light_h));
 	}
 	if (shadow_caster_count > 3.5) {
-		blocked = max(blocked, caster_ray_blocked(shadow_caster_tex_3, shadow_caster_origin_3,
-			shadow_caster_cell_3, shadow_caster_region_3, shadow_caster_sheet_3,
+		blocked = max(blocked, caster_occlusion(shadow_caster_tex_3, shadow_caster_origin_3,
+			shadow_caster_bounds_3, shadow_caster_cell_3, shadow_caster_region_3, shadow_caster_sheet_3,
 			frag_ground, to_light, start_h, light_h));
 	}
 	return blocked;
@@ -171,7 +206,7 @@ void fragment() {
 	// height.png R channel: 1 step = 1 pixel of height above the ground plane.
 	float height_px = texture(height_tex, UV).r * 255.0;
 	// Screen-Y grows downward, so shifting DOWN by the projected height lands on the ground point.
-	LIGHT_VERTEX = vec3(VERTEX + vec2(0.0, height_px * iso_cos_elevation), height_px);
+	LIGHT_VERTEX = vec3(VERTEX, 0.0) + vec3(0.0, iso_cos_elevation, 1.0) * height_px * screen_per_world;
 
 	float ao = texture(occlusion_tex, UV).r;
 	vec3 em = texture(emissive_tex, UV).rgb;
@@ -206,7 +241,8 @@ void light() {
 		// re-dims by the height difference. Referenced against a scale rather than the ground
 		// distance, so a light directly overhead stays bright instead of falling to zero.
 		float k = max(iso_height_falloff_scale, 0.0001);
-		atten = mix(1.0, (k * k) / (k * k + d.z * d.z), iso_height_falloff);
+		float up = d.z / screen_per_world;
+		atten = mix(1.0, (k * k) / (k * k + up * up), iso_height_falloff);
 	}
 	vec3 L = normalize(d);
 
@@ -235,11 +271,11 @@ void light() {
 	vec3 contribution = LIGHT_COLOR.rgb * LIGHT_ENERGY * (1.0 - cov) * atten
 		* (diffuse.rgb * lambert + vec3(spec + rim));
 
-	// Raised receive: same occupancy slab as the ground quad, but the ray starts at this
-	// fragment's height. Height-0 stays on IsoGroundShadow so floors are not marched twice.
-	float receiver_h = LIGHT_VERTEX.z;
-	if (receiver_h >= 0.5 && shadow_caster_count > 0.5) {
-		vec2 frag_ground = LIGHT_VERTEX.xy;
+	// Receive: same occupancy slab as the ground overlay, but the ray starts at this fragment's height.
+	// Height 0 stays on that overlay unless this layer asks for its own shadows.
+	float receiver_h = LIGHT_VERTEX.z / screen_per_world;
+	if ((receiver_h >= 0.5 || shadow_receive_ground) && shadow_caster_count > 0.5) {
+		vec2 frag_ground = world_pos + vec2(0.0, receiver_h * iso_cos_elevation);
 		vec2 to_shadow_light;
 		float shadow_light_h;
 		if (LIGHT_IS_DIRECTIONAL) {
@@ -252,18 +288,12 @@ void light() {
 			to_shadow_light = vec2(world_offset.x, world_offset.y * iso_sin_elevation);
 			shadow_light_h = reach * world_dir.z / ground_len;
 		} else {
-			to_shadow_light = LIGHT_POSITION.xy - frag_ground;
-			shadow_light_h = LIGHT_POSITION.z;
+			to_shadow_light = (LIGHT_POSITION.xy - LIGHT_VERTEX.xy) / screen_per_world;
+			shadow_light_h = LIGHT_POSITION.z / screen_per_world;
 		}
 		float occ = 0.0;
 		if (shadow_light_h > 0.0) {
-			for (int r = 0; r < SHADOW_RAYS; r++) {
-				float radius = sqrt((float(r) + 0.5) / float(SHADOW_RAYS)) * iso_shadow_softness;
-				float angle = float(r) * GOLDEN_ANGLE;
-				vec2 jitter = vec2(cos(angle), sin(angle)) * radius;
-				occ += occupancy_along_ray(frag_ground, to_shadow_light + jitter, receiver_h, shadow_light_h);
-			}
-			occ /= float(SHADOW_RAYS);
+			occ = shadow_occlusion(frag_ground, to_shadow_light, receiver_h, shadow_light_h);
 		}
 		contribution *= 1.0 - occ * iso_shadow_strength;
 	}
